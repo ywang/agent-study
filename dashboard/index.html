@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agent 开发学习工作台 | 15天以练代学</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif;
+            background: #0f172a;
+            color: #e2e8f0;
+            min-height: 100vh;
+        }
+        .container { max-width: 1200px; margin: 0 auto; padding: 20px; }
+
+        /* Header */
+        .header {
+            text-align: center;
+            padding: 40px 20px;
+            background: linear-gradient(135deg, #1e3a5f 0%, #0f172a 100%);
+            border-radius: 16px;
+            margin-bottom: 24px;
+            border: 1px solid #334155;
+        }
+        .header h1 { font-size: 28px; margin-bottom: 8px; background: linear-gradient(90deg, #38bdf8, #818cf8); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+        .header p { color: #94a3b8; font-size: 14px; }
+
+        /* Stats Grid */
+        .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; }
+        .stat-card {
+            background: #1e293b;
+            border-radius: 12px;
+            padding: 20px;
+            border: 1px solid #334155;
+            text-align: center;
+        }
+        .stat-card .number { font-size: 36px; font-weight: 700; color: #38bdf8; }
+        .stat-card .label { font-size: 13px; color: #94a3b8; margin-top: 4px; }
+
+        /* Progress Ring */
+        .progress-section { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 24px; }
+        .chart-card {
+            background: #1e293b;
+            border-radius: 12px;
+            padding: 20px;
+            border: 1px solid #334155;
+        }
+        .chart-card h3 { font-size: 15px; margin-bottom: 16px; color: #cbd5e1; }
+
+        /* Phase Cards */
+        .phase-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-bottom: 24px; }
+        .phase-card {
+            background: #1e293b;
+            border-radius: 12px;
+            padding: 20px;
+            border: 1px solid #334155;
+            transition: border-color 0.3s;
+        }
+        .phase-card:hover { border-color: #38bdf8; }
+        .phase-card .phase-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+        .phase-card .phase-title { font-size: 16px; font-weight: 600; }
+        .phase-card .phase-days { font-size: 12px; color: #94a3b8; background: #334155; padding: 2px 8px; border-radius: 10px; }
+
+        /* Project Items */
+        .project-item {
+            display: flex;
+            align-items: center;
+            padding: 10px;
+            margin: 6px 0;
+            background: #0f172a;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .project-item:hover { background: #1e293b; }
+        .project-item input[type="checkbox"] {
+            width: 18px; height: 18px;
+            margin-right: 10px;
+            accent-color: #38bdf8;
+        }
+        .project-item .proj-name { flex: 1; font-size: 13px; }
+        .project-item .proj-status { font-size: 11px; padding: 2px 6px; border-radius: 4px; }
+        .status-pending { background: #475569; color: #94a3b8; }
+        .status-active { background: #1e40af; color: #93c5fd; }
+        .status-done { background: #166534; color: #86efac; }
+
+        /* Day Tracker */
+        .day-tracker { display: grid; grid-template-columns: repeat(15, 1fr); gap: 4px; margin: 16px 0; }
+        .day-cell {
+            aspect-ratio: 1;
+            background: #334155;
+            border-radius: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 10px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .day-cell:hover { background: #475569; }
+        .day-cell.done { background: #16a34a; }
+        .day-cell.today { background: #38bdf8; color: #0f172a; font-weight: 700; }
+
+        /* Achievements */
+        .achievement-section { margin-bottom: 24px; }
+        .achievement-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+        .achievement-card {
+            background: #1e293b;
+            border-radius: 10px;
+            padding: 16px;
+            border: 1px solid #334155;
+            text-align: center;
+            opacity: 0.4;
+            filter: grayscale(1);
+            transition: all 0.3s;
+        }
+        .achievement-card.unlocked { opacity: 1; filter: grayscale(0); border-color: #f59e0b; }
+        .achievement-card .icon { font-size: 32px; margin-bottom: 8px; }
+        .achievement-card .title { font-size: 13px; font-weight: 600; }
+        .achievement-card .desc { font-size: 11px; color: #94a3b8; margin-top: 4px; }
+
+        /* Action Buttons */
+        .actions { display: flex; gap: 12px; justify-content: center; margin: 24px 0; }
+        .btn {
+            padding: 10px 20px;
+            border-radius: 8px;
+            border: none;
+            font-size: 14px;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        .btn:hover { opacity: 0.85; }
+        .btn-primary { background: #38bdf8; color: #0f172a; font-weight: 600; }
+        .btn-secondary { background: #334155; color: #e2e8f0; }
+
+        @media (max-width: 768px) {
+            .progress-section { grid-template-columns: 1fr; }
+            .day-tracker { grid-template-columns: repeat(5, 1fr); }
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="header">
+        <h1>🚀 Agent 开发学习工作台</h1>
+        <p>15天以练代学 · 从零基础到独立接单 · 基于实战项目驱动</p>
+    </div>
+
+    <!-- Stats -->
+    <div class="stats-grid">
+        <div class="stat-card">
+            <div class="number" id="statProjects">0/10</div>
+            <div class="label">完成项目</div>
+        </div>
+        <div class="stat-card">
+            <div class="number" id="statDays">0/15</div>
+            <div class="label">学习天数</div>
+        </div>
+        <div class="stat-card">
+            <div class="number" id="statProgress">0%</div>
+            <div class="label">总进度</div>
+        </div>
+        <div class="stat-card">
+            <div class="number" id="statNext">Day 1</div>
+            <div class="label">当前阶段</div>
+        </div>
+    </div>
+
+    <!-- Charts -->
+    <div class="progress-section">
+        <div class="chart-card">
+            <h3>📊 各阶段完成度</h3>
+            <canvas id="phaseChart"></canvas>
+        </div>
+        <div class="chart-card">
+            <h3>🎯 能力雷达图</h3>
+            <canvas id="radarChart"></canvas>
+        </div>
+    </div>
+
+    <!-- 15 Day Tracker -->
+    <div class="chart-card" style="margin-bottom: 24px;">
+        <h3>📅 15天学习打卡</h3>
+        <div class="day-tracker" id="dayTracker"></div>
+        <p style="font-size:12px;color:#94a3b8;margin-top:8px;">点击日期标记完成 / 再次点击取消</p>
+    </div>
+
+    <!-- Phase Cards -->
+    <div class="phase-grid" id="phaseGrid"></div>
+
+    <!-- Achievements -->
+    <div class="achievement-section chart-card">
+        <h3>🏆 成就解锁</h3>
+        <div class="achievement-grid" id="achievementGrid"></div>
+    </div>
+
+    <!-- Actions -->
+    <div class="actions">
+        <button class="btn btn-primary" onclick="exportProgress()">📥 导出学习报告</button>
+        <button class="btn btn-secondary" onclick="resetProgress()">🔄 重置进度</button>
+    </div>
+</div>
+
+<script>
+// ============ 学习计划数据 ============
+const learningPlan = {
+    phases: [
+        {
+            id: 1,
+            title: "Phase 1: 基础筑基",
+            days: "Day 1-3",
+            color: "#38bdf8",
+            projects: [
+                { id: "p01", name: "P01: LLM API 调用基础", desc: "掌握 messages、streaming、多轮对话" },
+                { id: "p02", name: "P02: Prompt 工程实战", desc: "结构化输出、few-shot、JSON 解析" },
+                { id: "p03", name: "P03: Function Calling", desc: "工具调用循环、异常处理" },
+            ]
+        },
+        {
+            id: 2,
+            title: "Phase 2: Agent 核心",
+            days: "Day 4-7",
+            color: "#818cf8",
+            projects: [
+                { id: "p04", name: "P04: 手写 ReAct Agent", desc: "纯手写推理循环，不依赖框架" },
+                { id: "p05", name: "P05: LangChain + LangGraph", desc: "框架入门，状态机工作流" },
+            ]
+        },
+        {
+            id: 3,
+            title: "Phase 3: 生产化",
+            days: "Day 8-11",
+            color: "#34d399",
+            projects: [
+                { id: "p06", name: "P06: RAG 知识库问答", desc: "文档切分、向量检索、引用溯源" },
+                { id: "p07", name: "P07: 工具双层防护", desc: "入参校验、出参校验、重试兜底" },
+                { id: "p08", name: "P08: 多 Agent 协作", desc: "Planner/Searcher/Analyst/Writer 流水线" },
+            ]
+        },
+        {
+            id: 4,
+            title: "Phase 4: 商业级",
+            days: "Day 12-15",
+            color: "#fbbf24",
+            projects: [
+                { id: "p09", name: "P09: 商标核验 Agent", desc: "垂直领域完整应用（可接单）" },
+                { id: "p10", name: "P10: 终极项目", desc: "你的第一个可商用 Agent" },
+            ]
+        }
+    ]
+};
+
+// ============ 成就系统 ============
+const achievements = [
+    { id: "first_project", icon: "🌱", title: "初出茅庐", desc: "完成第一个项目" },
+    { id: "react_master", icon: "🧠", title: "推理大师", desc: "手写 ReAct Agent" },
+    { id: "rag_expert", icon: "📚", title: "知识库专家", desc: "完成 RAG 系统" },
+    { id: "production_ready", icon: "🛡️", title: "生产就绪", desc: "实现工具双层防护" },
+    { id: "team_player", icon: "🤝", title: "协作高手", desc: "多 Agent 协作完成" },
+    { id: "commercial", icon: "💰", title: "商业起步", desc: "完成可接单的垂直 Agent" },
+    { id: "all_projects", icon: "🏆", title: "全能选手", desc: "完成全部 10 个项目" },
+    { id: "fifteen_days", icon: "🔥", title: "15天坚持", desc: "坚持学习满 15 天" },
+];
+
+// ============ 状态管理 ============
+let state = {
+    completedProjects: JSON.parse(localStorage.getItem('completedProjects') || '[]'),
+    completedDays: JSON.parse(localStorage.getItem('completedDays') || '[]'),
+};
+
+function saveState() {
+    localStorage.setItem('completedProjects', JSON.stringify(state.completedProjects));
+    localStorage.setItem('completedDays', JSON.stringify(state.completedDays));
+}
+
+// ============ 渲染 ============
+function render() {
+    renderStats();
+    renderPhases();
+    renderDayTracker();
+    renderAchievements();
+    renderCharts();
+}
+
+function renderStats() {
+    const totalProjects = 10;
+    const doneProjects = state.completedProjects.length;
+    const doneDays = state.completedDays.length;
+    const progress = Math.round((doneProjects / totalProjects) * 100);
+
+    document.getElementById('statProjects').textContent = `${doneProjects}/${totalProjects}`;
+    document.getElementById('statDays').textContent = `${doneDays}/15`;
+    document.getElementById('statProgress').textContent = `${progress}%`;
+
+    // 下一个项目
+    const allProjects = learningPlan.phases.flatMap(p => p.projects);
+    const next = allProjects.find(p => !state.completedProjects.includes(p.id));
+    document.getElementById('statNext').textContent = next ? next.id.toUpperCase() : '🎉 全部完成';
+}
+
+function renderPhases() {
+    const grid = document.getElementById('phaseGrid');
+    grid.innerHTML = learningPlan.phases.map(phase => {
+        const projectsHtml = phase.projects.map(proj => {
+            const done = state.completedProjects.includes(proj.id);
+            return `
+                <div class="project-item" onclick="toggleProject('${proj.id}')">
+                    <input type="checkbox" ${done ? 'checked' : ''} readonly>
+                    <div style="flex:1">
+                        <div class="proj-name">${proj.name}</div>
+                        <div style="font-size:11px;color:#94a3b8;margin-top:2px">${proj.desc}</div>
+                    </div>
+                    <span class="proj-status ${done ? 'status-done' : 'status-pending'}">${done ? '已完成' : '待完成'}</span>
+                </div>
+            `;
+        }).join('');
+
+        const doneCount = phase.projects.filter(p => state.completedProjects.includes(p.id)).length;
+        const totalCount = phase.projects.length;
+
+        return `
+            <div class="phase-card">
+                <div class="phase-header">
+                    <span class="phase-title" style="color:${phase.color}">${phase.title}</span>
+                    <span class="phase-days">${phase.days} · ${doneCount}/${totalCount}</span>
+                </div>
+                ${projectsHtml}
+            </div>
+        `;
+    }).join('');
+}
+
+function renderDayTracker() {
+    const tracker = document.getElementById('dayTracker');
+    const today = new Date();
+    const startDate = new Date('2026-12-15');
+    const dayDiff = Math.floor((today - startDate) / (1000 * 60 * 60 * 24));
+
+    tracker.innerHTML = Array.from({ length: 15 }, (_, i) => {
+        const dayNum = i + 1;
+        const done = state.completedDays.includes(dayNum);
+        const isToday = dayNum === dayDiff + 1 && dayDiff >= 0 && dayDiff < 15;
+        return `
+            <div class="day-cell ${done ? 'done' : ''} ${isToday ? 'today' : ''}"
+                 onclick="toggleDay(${dayNum})"
+                 title="Day ${dayNum}">
+                ${dayNum}
+            </div>
+        `;
+    }).join('');
+}
+
+function renderAchievements() {
+    const grid = document.getElementById('achievementGrid');
+    const projCount = state.completedProjects.length;
+    const dayCount = state.completedDays.length;
+
+    const unlocked = {
+        first_project: projCount >= 1,
+        react_master: state.completedProjects.includes('p04'),
+        rag_expert: state.completedProjects.includes('p06'),
+        production_ready: state.completedProjects.includes('p07'),
+        team_player: state.completedProjects.includes('p08'),
+        commercial: state.completedProjects.includes('p09'),
+        all_projects: projCount >= 10,
+        fifteen_days: dayCount >= 15,
+    };
+
+    grid.innerHTML = achievements.map(a => `
+        <div class="achievement-card ${unlocked[a.id] ? 'unlocked' : ''}">
+            <div class="icon">${a.icon}</div>
+            <div class="title">${a.title}</div>
+            <div class="desc">${a.desc}</div>
+        </div>
+    `).join('');
+}
+
+// ============ Charts ============
+let phaseChartInstance = null;
+let radarChartInstance = null;
+
+function renderCharts() {
+    // Phase completion bar chart
+    const phaseData = learningPlan.phases.map(phase => {
+        const done = phase.projects.filter(p => state.completedProjects.includes(p.id)).length;
+        return Math.round((done / phase.projects.length) * 100);
+    });
+
+    if (phaseChartInstance) phaseChartInstance.destroy();
+    phaseChartInstance = new Chart(document.getElementById('phaseChart'), {
+        type: 'bar',
+        data: {
+            labels: learningPlan.phases.map(p => p.title),
+            datasets: [{
+                label: '完成度 (%)',
+                data: phaseData,
+                backgroundColor: ['#38bdf8', '#818cf8', '#34d399', '#fbbf24'],
+                borderRadius: 8,
+            }]
+        },
+        options: {
+            responsive: true,
+            scales: {
+                y: { max: 100, grid: { color: '#334155' }, ticks: { color: '#94a3b8' } },
+                x: { grid: { display: false }, ticks: { color: '#94a3b8' } }
+            },
+            plugins: { legend: { display: false } }
+        }
+    });
+
+    // Radar chart - skills
+    const skillLevels = {
+        'API调用': Math.min(100, state.completedProjects.includes('p01') ? 90 : 20),
+        'Prompt工程': Math.min(100, state.completedProjects.includes('p02') ? 90 : 20),
+        'Function Calling': Math.min(100, state.completedProjects.includes('p03') ? 90 : 20),
+        'ReAct推理': Math.min(100, state.completedProjects.includes('p04') ? 85 : 15),
+        'LangChain': Math.min(100, state.completedProjects.includes('p05') ? 80 : 10),
+        'RAG检索': Math.min(100, state.completedProjects.includes('p06') ? 80 : 10),
+        '生产防护': Math.min(100, state.completedProjects.includes('p07') ? 85 : 10),
+        '多Agent': Math.min(100, state.completedProjects.includes('p08') ? 75 : 10),
+    };
+
+    if (radarChartInstance) radarChartInstance.destroy();
+    radarChartInstance = new Chart(document.getElementById('radarChart'), {
+        type: 'radar',
+        data: {
+            labels: Object.keys(skillLevels),
+            datasets: [{
+                label: '当前能力',
+                data: Object.values(skillLevels),
+                backgroundColor: 'rgba(56, 189, 248, 0.2)',
+                borderColor: '#38bdf8',
+                pointBackgroundColor: '#38bdf8',
+            }]
+        },
+        options: {
+            responsive: true,
+            scales: {
+                r: {
+                    max: 100,
+                    grid: { color: '#334155' },
+                    angleLines: { color: '#334155' },
+                    pointLabels: { color: '#94a3b8', font: { size: 11 } },
+                    ticks: { display: false }
+                }
+            },
+            plugins: { legend: { display: false } }
+        }
+    });
+}
+
+// ============ 交互 ============
+function toggleProject(id) {
+    const idx = state.completedProjects.indexOf(id);
+    if (idx >= 0) {
+        state.completedProjects.splice(idx, 1);
+    } else {
+        state.completedProjects.push(id);
+    }
+    saveState();
+    render();
+}
+
+function toggleDay(day) {
+    const idx = state.completedDays.indexOf(day);
+    if (idx >= 0) {
+        state.completedDays.splice(idx, 1);
+    } else {
+        state.completedDays.push(day);
+    }
+    saveState();
+    render();
+}
+
+function exportProgress() {
+    const report = {
+        exportDate: new Date().toISOString(),
+        completedProjects: state.completedProjects,
+        completedDays: state.completedDays,
+        totalProjects: 10,
+        totalDays: 15,
+        progress: Math.round((state.completedProjects.length / 10) * 100) + '%',
+    };
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'agent-learning-progress.json';
+    a.click();
+}
+
+function resetProgress() {
+    if (confirm('确定要重置所有学习进度吗？此操作不可撤销。')) {
+        state = { completedProjects: [], completedDays: [] };
+        localStorage.clear();
+        render();
+    }
+}
+
+// 初始化
+render();
+</script>
+</body>
+</html>
