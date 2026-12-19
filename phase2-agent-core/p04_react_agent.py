@@ -34,21 +34,157 @@ Final Answer: 对原始问题的最终答案
 """
 
 import re
-from typing import Generator
+import json
+import ssl
+import gzip
+import html as html_lib
+import urllib.request
+import urllib.parse
+from openai import OpenAI
+import os
+
+# 【修复】macOS 上 Python 默认拿不到系统 SSL 证书，会报
+# CERTIFICATE_VERIFY_FAILED。用 certifi 的证书包解决（openai 包已自带该依赖）
+try:
+    import certifi
+    SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+except ImportError:
+    SSL_CTX = None  # 没装 certifi 时用默认行为
+
+
 
 # ============ 工具定义 ============
 
 def search(query: str) -> str:
-    """模拟搜索工具（TODO: 接入真实搜索 API）"""
-    mock_results = {
-        "北京天气": "北京今天晴，气温 12-18°C",
-        "上海人口": "上海常住人口约 2487 万（2023年）",
-        "美元汇率": "1 美元 ≈ 7.2 人民币",
-    }
-    for key, val in mock_results.items():
-        if key in query:
-            return val
-    return f"搜索 '{query}'：未找到相关结果"
+    """联网搜索：优先 DuckDuckGo，失败时自动降级到 Bing（国内可直接访问）"""
+    # 方案1：DuckDuckGo Instant Answer API（免费无需 Key，但国内被屏蔽）
+    result = _search_duckduckgo(query)
+    if result:
+        return result
+
+    # 方案2：Bing 中国版网页搜索（国内可用，解析 HTML）
+    result = _search_bing(query)
+    if result:
+        return result
+
+    return f"搜索 '{query}'：所有搜索源均不可用，建议换个关键词。"
+
+
+def _search_duckduckgo(query: str) -> str:
+    """DuckDuckGo 搜索（国内网络不可用时返回空字符串，触发降级）"""
+    try:
+        params = urllib.parse.urlencode({
+            "q": query,
+            "format": "json",
+            "no_html": "1",
+            "skip_disambig": "1",
+        })
+        url = f"https://api.duckduckgo.com/?{params}"
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"
+        })
+        with urllib.request.urlopen(req, timeout=5, context=SSL_CTX) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+
+        results = []
+        if data.get("AbstractText"):
+            results.append(data["AbstractText"])
+        for topic in data.get("RelatedTopics", [])[:3]:
+            if isinstance(topic, dict):
+                text = topic.get("Text", "")
+                if text:
+                    results.append(text)
+        return "\n".join(results) if results else None
+    except Exception:
+        # 连接失败/超时都返回 None，交给上层降级到 Bing
+        return None
+
+
+def _search_bing(query: str) -> str:
+    """Bing 中国版搜索（解析搜索结果页 HTML，国内可直接访问）"""
+    try:
+        params = urllib.parse.urlencode({"q": query, "count": 5})
+        url = f"https://cn.bing.com/search?{params}"
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                          "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+        })
+        with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+
+        # Bing 结果结构：<li class="b_algo"> 里包含 <h2><a>标题</a></h2> 和 <p>摘要</p>
+        # 用正则粗提取，学习项目够用；生产环境建议用 BeautifulSoup
+        # 去标签 + 还原 HTML 实体（&ensp; &#0183; 这类），并压缩空白
+        def clean(s: str) -> str:
+            return re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", "", s))).strip()
+
+        results = []
+        blocks = re.findall(r'<li class="b_algo".*?</li>', html, re.DOTALL)
+        for block in blocks[:3]:
+            title_m = re.search(r"<h2[^>]*>.*?<a[^>]*>(.*?)</a>", block, re.DOTALL)
+            snippet_m = re.search(r"<p[^>]*>(.*?)</p>", block, re.DOTALL)
+            title = clean(title_m.group(1)) if title_m else ""
+            snippet = clean(snippet_m.group(1)) if snippet_m else ""
+            if title:
+                results.append(f"【{title}】{snippet}")
+
+        return "\n".join(results) if results else None
+    except Exception:
+        return None
+
+
+def _read_json(resp) -> dict:
+    """读取响应并解析 JSON，自动处理 gzip（和风天气专用域名始终返回 gzip 压缩体）"""
+    raw = resp.read()
+    # 两种判断：响应头声明 gzip，或字节以 gzip 魔数 0x1f 0x8b 开头（双保险）
+    if resp.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return json.loads(raw.decode("utf-8"))
+
+
+def get_weather(city: str) -> str:
+    """查询城市实时天气（和风天气 QWeather，需配置 QWEATHER_API_KEY 和 QWEATHER_API_HOST）"""
+    api_key = os.getenv("QWEATHER_API_KEY")
+    # 新注册账号必须使用专属 API Host（控制台"设置 → API Host"查看，形如 xxx.re.qweatherapi.com）
+    host = os.getenv("QWEATHER_API_HOST")
+    if not api_key or not host:
+        return "未配置 QWEATHER_API_KEY / QWEATHER_API_HOST 环境变量，无法查询实时天气"
+
+    try:
+        # 新账号用 X-QW-Api-Key 请求头认证（query 参数 key 已废弃）
+        headers = {"User-Agent": "agent-learning/1.0", "X-QW-Api-Key": api_key}
+
+        # 第一步：城市名 → LocationID（专属域名下 GeoAPI 路径带 /geo 前缀）
+        params = urllib.parse.urlencode({"location": city, "lang": "zh", "number": 1})
+        geo_url = f"https://{host}/geo/v2/city/lookup?{params}"
+        req = urllib.request.Request(geo_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
+            geo = _read_json(resp)
+
+        if geo.get("code") != "200" or not geo.get("location"):
+            return f"找不到城市 '{city}'（GeoAPI code: {geo.get('code')}）"
+        loc = geo["location"][0]
+
+        # 第二步：用 LocationID 查实时天气
+        params = urllib.parse.urlencode({"location": loc["id"], "lang": "zh"})
+        weather_url = f"https://{host}/v7/weather/now?{params}"
+        req = urllib.request.Request(weather_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
+            data = _read_json(resp)
+
+        if data.get("code") != "200":
+            return f"天气查询失败（code: {data.get('code')}）"
+
+        now = data["now"]
+        return (
+            f"{loc['name']}当前天气：{now['text']}，气温 {now['temp']}°C，"
+            f"体感 {now['feelsLike']}°C，湿度 {now['humidity']}%，"
+            f"{now['windDir']} {now['windScale']} 级"
+        )
+
+    except Exception as e:
+        return f"天气查询失败: {e}"
 
 
 def calculator(expression: str) -> str:
@@ -71,10 +207,25 @@ def read_file(path: str) -> str:
 
 
 TOOLS = {
+    "get_weather": get_weather,
     "search": search,
     "calculator": calculator,
     "read_file": read_file,
 }
+
+
+def call_llm(prompt: str) -> str:
+    """调用 LLM 并返回原始输出"""
+    # TODO: 实现 LLM 调用
+    client = OpenAI(
+        api_key=os.getenv("OPENAI_API_KEY"),
+        base_url=os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com"),
+    )
+    response = client.chat.completions.create(
+        model="deepseek-flash",
+        messages=[{"role": "system", "content": REACT_SYSTEM}, {"role": "user", "content": prompt}],
+    )
+    return response.choices[0].message.content
 
 
 # ============ ReAct Prompt ============
@@ -147,7 +298,19 @@ def parse_react_output(text: str) -> dict:
 
 def react_agent(question: str, max_steps: int = 5, verbose: bool = True) -> str:
     """ReAct 推理循环"""
-    prompt = build_react_prompt(question)
+    # 【修复1】之前 build_react_prompt 只构建一次，后续每轮把 Observation 追加到同一个 prompt 里。
+    # 但 LLM API 每次调用是无状态的，必须把完整的历史对话（含之前的 Observation）一起传。
+    # 改成用 messages 列表维护完整上下文。
+    messages = [
+        {"role": "system", "content": REACT_SYSTEM.format(
+            tool_names=", ".join(TOOLS.keys()),
+            tool_descriptions="\n".join([
+                f"- {name}: {func.__doc__.strip() if func.__doc__ else '无描述'}"
+                for name, func in TOOLS.items()
+            ]),
+        )},
+        {"role": "user", "content": f"Question: {question}\nThought:"},
+    ]
 
     for step in range(max_steps):
         if verbose:
@@ -155,45 +318,64 @@ def react_agent(question: str, max_steps: int = 5, verbose: bool = True) -> str:
             print(f"Step {step + 1}")
             print(f"{'='*50}")
 
-        # TODO: 调用 LLM 获取推理
-        # response = call_llm(prompt)
-        # parsed = parse_react_output(response)
+        # 调用 LLM（用 messages 而不是拼接字符串 prompt）
+        client = OpenAI(
+            api_key=os.getenv("OPENAI_API_KEY"),
+            base_url=os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com"),
+        )
+        response = client.chat.completions.create(
+            model="deepseek-flash",
+            messages=messages,
+        )
+        response_text = response.choices[0].message.content
+        parsed = parse_react_output(response_text)
 
-        # TODO: 打印当前推理
-        # if parsed["thought"]:
-        #     print(f"💭 Thought: {parsed['thought']}")
+        # 把 LLM 的这一轮输出加入消息历史
+        messages.append({"role": "assistant", "content": response_text})
+
+        if parsed["thought"]:
+            print(f"💭 Thought: {parsed['thought']}")
 
         # 如果有最终答案，返回
-        # if parsed["final_answer"]:
-        #     if verbose:
-        #         print(f"✅ Final Answer: {parsed['final_answer']}")
-        #     return parsed["final_answer"]
+        if parsed["final_answer"]:
+            if verbose:
+                print(f"✅ Final Answer: {parsed['final_answer']}")
+            return parsed["final_answer"]
 
         # 执行工具
-        # if parsed["action"] and parsed["action_input"]:
-        #     action = parsed["action"]
-        #     action_input = parsed["action_input"]
-        #     if verbose:
-        #         print(f"🔧 Action: {action}({action_input})")
-        #     if action in TOOLS:
-        #         observation = TOOLS[action](action_input)
-        #     else:
-        #         observation = f"未知工具: {action}"
-        #     if verbose:
-        #         print(f"👁 Observation: {observation}")
-        #     # 将 observation 加入 prompt，继续推理
-        #     prompt += f"\nObservation: {observation}\nThought:"
-        #     continue
+        if parsed["action"] and parsed["action_input"]:
+            action = parsed["action"]
+            action_input = parsed["action_input"]
+            if verbose:
+                print(f"🔧 Action: {action}({action_input})")
+
+            if action in TOOLS:
+                observation = TOOLS[action](action_input)
+            else:
+                observation = f"未知工具: {action}。可用工具: {list(TOOLS.keys())}"
+
+            if verbose:
+                print(f"👁 Observation: {observation}")
+
+            # 【修复2】把 Observation 作为 user 消息塞回 messages，而不是拼字符串
+            messages.append({
+                "role": "user",
+                "content": f"Observation: {observation}\nThought:"
+            })
+            continue
 
         # 如果没有 action 也没有 final answer，说明格式不对
-        # prompt += "\n输出格式错误，请严格按照格式输出。\nThought:"
-        break
+        # 【修复3】之前这里直接 break 了，应该给一次纠正机会而不是直接退出
+        messages.append({
+            "role": "user",
+            "content": "输出格式错误，请严格按照 Thought/Action/Action Input/Observation 格式输出。\nThought:"
+        })
 
     return "达到最大步数限制，未能得出答案"
 
 
 if __name__ == "__main__":
     # 测试问题
-    # react_agent("北京今天温度是多少华氏度？")
+    react_agent("北京天气怎么样，气温多少度？")
     # react_agent("上海人口乘以 2 是多少？")
-    print("TODO: 实现后运行测试")
+    # print("TODO: 实现后运行测试")
