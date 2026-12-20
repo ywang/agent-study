@@ -376,6 +376,6 @@ def react_agent(question: str, max_steps: int = 5, verbose: bool = True) -> str:
 
 if __name__ == "__main__":
     # 测试问题
-    react_agent("北京天气怎么样，气温多少度？")
+    react_agent("北京天气怎么样，气温华氏多少度？")
     # react_agent("上海人口乘以 2 是多少？")
     # print("TODO: 实现后运行测试")
