@@ -206,9 +206,17 @@ def read_file(path: str) -> str:
         return f"读取文件失败: {e}"
 
 
+def convert_celsius_to_fahrenheit(celsius: float) -> str:
+    """将摄氏度转换为华氏度"""
+    fahrenheit = (celsius * 9 / 5) + 32
+    return f"{cahrenheit:.2f}°F"
+
+
 TOOLS = {
     "get_weather": get_weather,
     "search": search,
+    # 增加一个摄氏度转华氏度的工具
+    "convert_celsius_to_fahrenheit": convert_celsius_to_fahrenheit,
     "calculator": calculator,
     "read_file": read_file,
 }
@@ -296,7 +304,7 @@ def parse_react_output(text: str) -> dict:
 
 # ============ ReAct 循环 ============
 
-def react_agent(question: str, max_steps: int = 5, verbose: bool = True) -> str:
+def react_agent(question: str, max_steps: int = 10, verbose: bool = True) -> str:
     """ReAct 推理循环"""
     # 【修复1】之前 build_react_prompt 只构建一次，后续每轮把 Observation 追加到同一个 prompt 里。
     # 但 LLM API 每次调用是无状态的，必须把完整的历史对话（含之前的 Observation）一起传。
@@ -376,6 +384,6 @@ def react_agent(question: str, max_steps: int = 5, verbose: bool = True) -> str:
 
 if __name__ == "__main__":
     # 测试问题
-    react_agent("北京天气怎么样，气温华氏多少度？")
+    react_agent("北京天气怎么样，气温多少华氏度？")
     # react_agent("上海人口乘以 2 是多少？")
     # print("TODO: 实现后运行测试")
