@@ -212,38 +212,73 @@ def build_langchain_agent():
 # ============ 构建工作流 ============
 
 def build_workflow():
-    """构建 LangGraph 工作流"""
-    # TODO: 取消注释并实现
+    """构建 LangGraph 工作流
+
+    最终生成的图长这样：
+
+                      ┌─→ math ────→ END
+                      │
+    START → router ───┼─→ weather ──→ END   （三个叶子节点互不相连）
+                      │
+                      └─→ general ─→ END
+    """
+    # ---- 第 1 步：创建图 ----
+    # StateGraph(AgentState) 告诉 LangGraph：这张图上流转的数据结构是 AgentState
+    # （那个 TypedDict）。之后每个节点函数收到的都是这个 State，返回的 dict 会被
+    # 合并回同一个 State。可以把 workflow 理解成"一张空白的流程图，等待定义"
     workflow = StateGraph(AgentState)
-    
-    workflow.add_node("router", router_node)
-    workflow.add_node("math", math_node)
-    workflow.add_node("weather", weather)
-    workflow.add_node("general", general_node)
-    
+
+    # ---- 第 2 步：注册节点 ----
+    # add_node(节点名, 函数)：把函数挂到图上。节点名是图内的唯一 ID，
+    # 后面连线时用的就是这些名字。
+    # 注意：注册 ≠ 执行。节点函数只有在 app.invoke() 被路由到时才会真正运行
+    workflow.add_node("router", router_node)    # 意图分类：写入 state["category"]
+    workflow.add_node("math", math_node)        # 数学计算：写入 state["result"]
+    workflow.add_node("weather", weather)       # 天气查询：写入 state["result"]
+    workflow.add_node("general", general_node)  # 通用问答：写入 state["result"]
+
+    # ---- 第 3 步：指定入口 ----
+    # set_entry_point 相当于图的 START 标记：所有 invoke 都从 router 开始。
+    # 没有 START 标记的图无法运行（引擎不知道从哪走起）
     workflow.set_entry_point("router")
-    
-    # 条件边：根据 category 路由
+
+    # ---- 第 4 步：条件边（这是整张图的"岔路口"）----
+    # add_conditional_edges 三要素：
+    #   1. 源节点："router" —— 从哪个节点出发
+    #   2. 路由函数 route_by_category —— 每次走完 router 后被调用，
+    #      返回值决定走哪条边。这里直接读 state["category"]（router 写入的）
+    #   3. 映射表 {"math": "math", ...} —— 把路由函数的返回值翻译成目标节点名。
+    #      key 是路由函数可能返回的值，value 是要去的节点名。
+    #      返回值不在映射表里会直接报错（这是好事：错误路由立刻暴露，不会静默跑偏）
     def route_by_category(state: AgentState) -> str:
+        """路由函数：只负责'读 State、返回目标'，不执行任何业务逻辑"""
         return state["category"]
-    
+
     workflow.add_conditional_edges(
-        "router",
-        route_by_category,
-        {
+        "router",          # 源节点
+        route_by_category, # 路由函数：返回 "math" / "weather" / "general"
+        {                  # 映射表：返回值 → 目标节点名
             "math": "math",
             "weather": "weather",
             "general": "general",
         }
     )
-    
-    # 各节点结束
+
+    # ---- 第 5 步：普通边 + 终点 ----
+    # add_edge(A, B) 是无条件边：走完 A 必然去 B。三个叶子节点处理完都到 END。
+    # END 是 LangGraph 内置哨兵：到达即停止，返回最终 State。
+    # 如果不连 END，图跑完最后一个节点会报错（引擎不知道该不该停）
     workflow.add_edge("math", END)
     workflow.add_edge("weather", END)
     workflow.add_edge("general", END)
-    
+
+    # ---- 第 6 步：编译 ----
+    # compile() 做三件事：
+    #   1. 校验图的完整性（每个节点可达、入口存在、没有断头边）
+    #   2. 把"声明式的图定义"编译成可执行的运行时引擎
+    #   3. 返回的 app 就像普通函数一样可以 .invoke(state) 调用
+    # 注意：compile() 时不会执行任何节点，只是"检查图纸 + 装配引擎"
     return workflow.compile()
-    # raise NotImplementedError("请实现工作流构建")
 
 
 if __name__ == "__main__":
