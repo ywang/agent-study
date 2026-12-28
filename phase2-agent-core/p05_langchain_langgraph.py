@@ -60,37 +60,24 @@ app = workflow.compile()
 # pip install langchain langchain-openai langgraph
 
 import operator
-from typing import Annotated, TypedDict
-from langgraph.graph import StateGraph, END
+import sys
 import os
-import ssl
-import gzip
-import json
-import urllib.parse
-import urllib.request
-from openai import OpenAI
+from typing import Annotated, TypedDict
+from pathlib import Path
+from langgraph.graph import StateGraph, END
+# 【重构】LLM 调用统一走 common.llm，p05 里不再直接构造 OpenAI 客户端
 # 【修复】LangChain 1.x 移除了 AgentExecutor / create_tool_calling_agent（0.x 旧 API），
 # 新 API 是基于 LangGraph 的 create_agent
 from langchain.agents import create_agent
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 
+# 把工作台根目录加入 sys.path，才能引用 common 共享模块
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-def _read_json(resp) -> dict:
-    """读取响应并解析 JSON，自动处理 gzip（和风天气专用域名始终返回 gzip 压缩体）"""
-    raw = resp.read()
-    if resp.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
-    return json.loads(raw.decode("utf-8"))
-
-
-# 【修复】macOS 上 Python 默认拿不到系统 SSL 证书，会报
-# CERTIFICATE_VERIFY_FAILED。用 certifi 的证书包解决（openai 包已自带该依赖）
-try:
-    import certifi
-    SSL_CTX = ssl.create_default_context(cafile=certifi.where())
-except ImportError:
-    SSL_CTX = None  # 没装 certifi 时用默认行为
+# 【重构】天气工具和 LLM 客户端抽到 common 共享模块，p04/p05 共用一份
+from common.weather import get_weather
+from common.llm import call_llm, llm_config
 
 # ============ LangGraph 状态定义 ============
 
@@ -179,50 +166,6 @@ def math_node(state: AgentState) -> dict:
     return {"result": f"{expression} = {calc_result}"}
 
 
-def get_weather(city: str) -> str:
-    """查询城市实时天气（和风天气 QWeather，需配置 QWEATHER_API_KEY 和 QWEATHER_API_HOST）"""
-    api_key = os.getenv("QWEATHER_API_KEY")
-    # 新注册账号必须使用专属 API Host（控制台"设置 → API Host"查看，形如 xxx.re.qweatherapi.com）
-    host = os.getenv("QWEATHER_API_HOST")
-    if not api_key or not host:
-        return "未配置 QWEATHER_API_KEY / QWEATHER_API_HOST 环境变量，无法查询实时天气"
-
-    try:
-        # 新账号用 X-QW-Api-Key 请求头认证（query 参数 key 已废弃）
-        headers = {"User-Agent": "agent-learning/1.0", "X-QW-Api-Key": api_key}
-
-        # 第一步：城市名 → LocationID（专属域名下 GeoAPI 路径带 /geo 前缀）
-        params = urllib.parse.urlencode({"location": city, "lang": "zh", "number": 1})
-        geo_url = f"https://{host}/geo/v2/city/lookup?{params}"
-        req = urllib.request.Request(geo_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
-            geo = _read_json(resp)
-
-        if geo.get("code") != "200" or not geo.get("location"):
-            return f"找不到城市 '{city}'（GeoAPI code: {geo.get('code')}）"
-        loc = geo["location"][0]
-
-        # 第二步：用 LocationID 查实时天气
-        params = urllib.parse.urlencode({"location": loc["id"], "lang": "zh"})
-        weather_url = f"https://{host}/v7/weather/now?{params}"
-        req = urllib.request.Request(weather_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
-            data = _read_json(resp)
-
-        if data.get("code") != "200":
-            return f"天气查询失败（code: {data.get('code')}）"
-
-        now = data["now"]
-        return (
-            f"{loc['name']}当前天气：{now['text']}，气温 {now['temp']}°C，"
-            f"体感 {now['feelsLike']}°C，湿度 {now['humidity']}%，"
-            f"{now['windDir']} {now['windScale']} 级"
-        )
-
-    except Exception as e:
-        return f"天气查询失败: {e}"
-
-
 def weather(state: AgentState) -> dict:
     """处理天气"""
     # TODO: 调用天气工具
@@ -230,24 +173,8 @@ def weather(state: AgentState) -> dict:
     return {"result": get_weather(state["question"])}
 
 
-def call_llm(prompt: str) -> str:
-    """调用 LLM 并返回原始输出"""
-    # TODO: 实现 LLM 调用
-    client = OpenAI(
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com"),
-    )
-    response = client.chat.completions.create(
-        model="deepseek-flash",
-        messages=[{"role": "user", "content": prompt}],
-    )
-    return response.choices[0].message.content
-
-
 def general_node(state: AgentState) -> dict:
     """通用问答"""
-    # TODO: 调用 LLM 直接回答
-    # 这里简单返回一个固定回答，实际应用中应调用 LLM
     prompt = f"请回答问题：{state['question']}"
     response = call_llm(prompt)
     print(f"💬 通用节点处理: {state['question']}")
@@ -273,11 +200,8 @@ def weather_tool(city: str) -> str:
 
 def build_langchain_agent():
     """LangChain 1.x create_agent：模型自主决定调哪个工具、调几次"""
-    llm = ChatOpenAI(
-        model=os.getenv("OPENAI_MODEL", "deepseek-flash"),
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com"),
-    )
+    # 【重构】配置统一来自 common.llm.llm_config()，与 p04 共享同一份 .env 配置
+    llm = ChatOpenAI(**llm_config())
     return create_agent(
         llm,
         tools=[calculator_tool, weather_tool],

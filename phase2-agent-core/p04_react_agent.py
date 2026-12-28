@@ -35,21 +35,20 @@ Final Answer: 对原始问题的最终答案
 
 import re
 import json
-import ssl
-import gzip
+import sys
 import html as html_lib
 import urllib.request
 import urllib.parse
-from openai import OpenAI
+from pathlib import Path
 import os
 
-# 【修复】macOS 上 Python 默认拿不到系统 SSL 证书，会报
-# CERTIFICATE_VERIFY_FAILED。用 certifi 的证书包解决（openai 包已自带该依赖）
-try:
-    import certifi
-    SSL_CTX = ssl.create_default_context(cafile=certifi.where())
-except ImportError:
-    SSL_CTX = None  # 没装 certifi 时用默认行为
+# 把工作台根目录加入 sys.path，才能引用 common 共享模块
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# 【重构】SSL 上下文和天气工具抽到 common 共享模块，p04/p05 共用一份
+from common import SSL_CTX             # certifi SSL 上下文（搜索工具用）
+from common.weather import get_weather  # 天气工具
+from common.llm import get_client, DEFAULT_MODEL  # LLM 客户端（配置统一来自 .env）
 
 
 
@@ -134,59 +133,6 @@ def _search_bing(query: str) -> str:
         return None
 
 
-def _read_json(resp) -> dict:
-    """读取响应并解析 JSON，自动处理 gzip（和风天气专用域名始终返回 gzip 压缩体）"""
-    raw = resp.read()
-    # 两种判断：响应头声明 gzip，或字节以 gzip 魔数 0x1f 0x8b 开头（双保险）
-    if resp.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
-    return json.loads(raw.decode("utf-8"))
-
-
-def get_weather(city: str) -> str:
-    """查询城市实时天气（和风天气 QWeather，需配置 QWEATHER_API_KEY 和 QWEATHER_API_HOST）"""
-    api_key = os.getenv("QWEATHER_API_KEY")
-    # 新注册账号必须使用专属 API Host（控制台"设置 → API Host"查看，形如 xxx.re.qweatherapi.com）
-    host = os.getenv("QWEATHER_API_HOST")
-    if not api_key or not host:
-        return "未配置 QWEATHER_API_KEY / QWEATHER_API_HOST 环境变量，无法查询实时天气"
-
-    try:
-        # 新账号用 X-QW-Api-Key 请求头认证（query 参数 key 已废弃）
-        headers = {"User-Agent": "agent-learning/1.0", "X-QW-Api-Key": api_key}
-
-        # 第一步：城市名 → LocationID（专属域名下 GeoAPI 路径带 /geo 前缀）
-        params = urllib.parse.urlencode({"location": city, "lang": "zh", "number": 1})
-        geo_url = f"https://{host}/geo/v2/city/lookup?{params}"
-        req = urllib.request.Request(geo_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
-            geo = _read_json(resp)
-
-        if geo.get("code") != "200" or not geo.get("location"):
-            return f"找不到城市 '{city}'（GeoAPI code: {geo.get('code')}）"
-        loc = geo["location"][0]
-
-        # 第二步：用 LocationID 查实时天气
-        params = urllib.parse.urlencode({"location": loc["id"], "lang": "zh"})
-        weather_url = f"https://{host}/v7/weather/now?{params}"
-        req = urllib.request.Request(weather_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=10, context=SSL_CTX) as resp:
-            data = _read_json(resp)
-
-        if data.get("code") != "200":
-            return f"天气查询失败（code: {data.get('code')}）"
-
-        now = data["now"]
-        return (
-            f"{loc['name']}当前天气：{now['text']}，气温 {now['temp']}°C，"
-            f"体感 {now['feelsLike']}°C，湿度 {now['humidity']}%，"
-            f"{now['windDir']} {now['windScale']} 级"
-        )
-
-    except Exception as e:
-        return f"天气查询失败: {e}"
-
-
 def calculator(expression: str) -> str:
     """计算器"""
     try:
@@ -209,7 +155,7 @@ def read_file(path: str) -> str:
 def convert_celsius_to_fahrenheit(celsius: float) -> str:
     """将摄氏度转换为华氏度"""
     fahrenheit = (celsius * 9 / 5) + 32
-    return f"{cahrenheit:.2f}°F"
+    return f"{fahrenheit:.2f}°F"  # 【修复】原来写成 cahrenheit，会 NameError
 
 
 TOOLS = {
@@ -220,20 +166,6 @@ TOOLS = {
     "calculator": calculator,
     "read_file": read_file,
 }
-
-
-def call_llm(prompt: str) -> str:
-    """调用 LLM 并返回原始输出"""
-    # TODO: 实现 LLM 调用
-    client = OpenAI(
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com"),
-    )
-    response = client.chat.completions.create(
-        model="deepseek-flash",
-        messages=[{"role": "system", "content": REACT_SYSTEM}, {"role": "user", "content": prompt}],
-    )
-    return response.choices[0].message.content
 
 
 # ============ ReAct Prompt ============
@@ -320,6 +252,9 @@ def react_agent(question: str, max_steps: int = 10, verbose: bool = True) -> str
         {"role": "user", "content": f"Question: {question}\nThought:"},
     ]
 
+    # 【重构】client 只建一次，挪到循环外（原来每轮循环都新建，浪费）
+    client = get_client()
+
     for step in range(max_steps):
         if verbose:
             print(f"\n{'='*50}")
@@ -327,12 +262,8 @@ def react_agent(question: str, max_steps: int = 10, verbose: bool = True) -> str
             print(f"{'='*50}")
 
         # 调用 LLM（用 messages 而不是拼接字符串 prompt）
-        client = OpenAI(
-            api_key=os.getenv("OPENAI_API_KEY"),
-            base_url=os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com"),
-        )
         response = client.chat.completions.create(
-            model="deepseek-flash",
+            model=DEFAULT_MODEL,
             messages=messages,
         )
         response_text = response.choices[0].message.content
